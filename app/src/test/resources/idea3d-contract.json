@@ -1,0 +1,162 @@
+{
+ "unit": "mm",
+ "material": {
+  "thicknessMm": 18,
+  "stockHeightMm": 1220,
+  "name": "Plywood 18 mm",
+  "finish": "Wood",
+  "id": "ply18",
+  "stockWidthMm": 2440
+ },
+ "createdBy": "Idea 3D test",
+ "warnings": [],
+ "format": "idea3d-supercut",
+ "parts": [
+  {
+   "quantity": 2,
+   "notes": [],
+   "areaMm2": 90000,
+   "instances": [
+    "S1",
+    "S2"
+   ],
+   "kind": "shape",
+   "bends": [],
+   "widthMm": 600,
+   "view": "Front",
+   "outline": [
+    [
+     0,
+     0
+    ],
+    [
+     600,
+     0
+    ],
+    [
+     0,
+     300
+    ]
+   ],
+   "name": "S1",
+   "holes": [],
+   "heightMm": 300,
+   "status": "ok",
+   "problems": []
+  },
+  {
+   "quantity": 1,
+   "notes": [],
+   "areaMm2": 240000,
+   "instances": ["S3"],
+   "kind": "shape",
+   "bends": [],
+   "widthMm": 800,
+   "view": "Front",
+   "outline": [
+    [
+     0,
+     0
+    ],
+    [
+     800,
+     0
+    ],
+    [
+     600,
+     400
+    ],
+    [
+     200,
+     400
+    ]
+   ],
+   "name": "S3",
+   "holes": [],
+   "heightMm": 400,
+   "status": "ok",
+   "problems": []
+  },
+  {
+   "quantity": 1,
+   "notes": [],
+   "areaMm2": 10000,
+   "instances": ["S4"],
+   "kind": "shape",
+   "bends": [],
+   "widthMm": 100,
+   "view": "Front",
+   "outline": [
+    [
+     0,
+     0
+    ],
+    [
+     100,
+     0
+    ],
+    [
+     100,
+     100
+    ],
+    [
+     0,
+     100
+    ]
+   ],
+   "name": "S4",
+   "holes": [],
+   "heightMm": 100,
+   "status": "unsupported",
+   "problems": ["curved edges: Super Cut plans straight edges only"]
+  },
+  {
+   "quantity": 1,
+   "notes": ["Bent sheet with 1 bend(s): flat pattern along the centre line, no bend allowance"],
+   "areaMm2": 175000,
+   "instances": ["F1"],
+   "kind": "surface",
+   "bends": [[
+    400,
+    0,
+    400,
+    250
+   ]],
+   "widthMm": 700,
+   "view": "Front",
+   "outline": [
+    [
+     0,
+     0
+    ],
+    [
+     400,
+     0
+    ],
+    [
+     700,
+     0
+    ],
+    [
+     700,
+     250
+    ],
+    [
+     400,
+     250
+    ],
+    [
+     0,
+     250
+    ]
+   ],
+   "name": "F1",
+   "holes": [],
+   "heightMm": 250,
+   "status": "ok",
+   "problems": []
+  }
+ ],
+ "project": "Test shelf",
+ "version": 2
+}

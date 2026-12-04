@@ -148,6 +148,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import com.davoyans.idea3d.core.Calibration
 import com.davoyans.idea3d.core.SurfaceBuilder
+import com.davoyans.idea3d.core.SheetTransfer
 import com.davoyans.idea3d.core.CalibrationAxis
 import com.davoyans.idea3d.core.CalibrationReference
 import com.davoyans.idea3d.core.CalibrationStatus
@@ -1546,6 +1547,8 @@ private fun backgroundDoneNotification(context: Context, text: String) {
     SideEffect { DepthWords.plane = editPlane }
     /** Measurements of a plane (they stay in their own view). */
     fun planeLines(plane: ModelPlane): List<MeasureLine> = if (plane == editPlane) lines.map { it.copy(plane = plane) } else planeStash[plane]?.lines.orEmpty()
+    /** Measurements show (and can be picked) only in Measure; calibrations only in Calibrate. */
+    fun shownLines(): List<MeasureLine> = when (tool) { Tool.MEASURE -> lines.filterNot { it.isReference }; Tool.CALIBRATE -> lines.filter { it.isReference }; else -> emptyList() }
     var planeFrames by remember { mutableStateOf(emptyMap<ModelPlane, PlaneFrame>()) }
     var solidOps by remember { mutableStateOf(emptyList<SolidOp>()) }
     // An editable skin between two closed profiles. Its 3D mesh is regenerated from their points.
@@ -1580,6 +1583,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
     var nudgeUndoDeadline by remember { mutableStateOf(0L) }
     // Size labels on lines and shapes can be hidden to see the drawing clearly.
     var showSizes by remember { mutableStateOf(preferences.getBoolean("show_sizes", true)) }
+    var showGrid by remember { mutableStateOf(preferences.getBoolean("show_grid", true)) }
     // Grow arrows (front and back of a shape or object) show only after the Grow button is tapped.
     var growMode by remember { mutableStateOf(false) }
     // Models imported from files (STL, OBJ, 3MF): their placement, their centered meshes, and their outline in this view.
@@ -2323,7 +2327,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         }
         return false
     }
-    fun ownGeometryNear(point: Pt, hitRadius: Double) = closestGuideEndpoint(point, pointGuides(guides), hitRadius) != null || closestEndpoint(point, lines, hitRadius) != null ||
+    fun ownGeometryNear(point: Pt, hitRadius: Double) = closestGuideEndpoint(point, pointGuides(guides), hitRadius) != null || closestEndpoint(point, shownLines(), hitRadius) != null ||
         closestGuide(point, guides, hitRadius * 1.7) != null || closedGuideShapes(guides).any { pointInsidePolygon(point, shapePoints(it)) }
     fun clearOwnSelection() {
         selectedExtrusionId = null; selectedCurveId = null; selectedVertices = emptyList(); selectedLineId = null; selectedEndpoint = null; selectedGuideId = null
@@ -3280,7 +3284,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         }
         when (tool) {
             Tool.NONE -> {
-                val selected = selectableMeasurement(point, lines, hitRadius)
+                val selected = selectableMeasurement(point, shownLines(), hitRadius)
                 if (selected != null) {
                     selectedLineId = selected.id
                     guideDeleteCandidateId = null
@@ -3333,9 +3337,9 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                 selectedExtrusionId = null
                 val priorLineId = selectedWholeLineId ?: selectedEndpoint?.lineId ?: selectedLineId.takeIf { selectedGuideId == null }
                 val priorGuideId = selectedWholeGuideId ?: selectedGuideEndpoint?.guideId ?: selectedGuideId.takeIf { selectedWholeLineId == null && selectedEndpoint == null }
-                val preferredEndpoint = priorLineId?.let { id -> closestEndpoint(point, lines.filter { it.id == id }, hitRadius) }
+                val preferredEndpoint = priorLineId?.let { id -> closestEndpoint(point, shownLines().filter { it.id == id }, hitRadius) }
                 val preferredGuideEndpoint = priorGuideId?.let { id -> closestGuideEndpoint(point, pointGuides(guides).filter { it.id == id }, hitRadius) }
-                val endpoint = preferredEndpoint ?: if (preferredGuideEndpoint == null) closestEndpoint(point, lines, hitRadius) else null
+                val endpoint = preferredEndpoint ?: if (preferredGuideEndpoint == null) closestEndpoint(point, shownLines(), hitRadius) else null
                 val guideEndpoint = preferredGuideEndpoint ?: if (preferredEndpoint == null) closestGuideEndpoint(point, pointGuides(guides), hitRadius) else null
                 selectedLabelId = null; selectedWholeLineId = null; selectedWholeGuideId = null; selectedGuideEndpoint = null
                 if (endpoint != null) { selectedEndpoint = endpoint; selectedLineId = endpoint.lineId; selectedGuideId = null }
@@ -3345,8 +3349,8 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                     selectedGuideId = guideEndpoint.guideId
                 }
                 else {
-                    val line = closestLine(point, lines)?.takeIf { distanceToLine(point, it) <= hitRadius * 2.2 }
-                    val label = closestLabel(point, lines, hitRadius)
+                    val line = closestLine(point, shownLines())?.takeIf { distanceToLine(point, it) <= hitRadius * 2.2 }
+                    val label = closestLabel(point, shownLines(), hitRadius)
                     selectedEndpoint = null
                     selectedGuideEndpoint = null
                     if (label != null && (line == null || distance(point, labelAnchor(label)) <= distanceToLine(point, line))) {
@@ -3364,7 +3368,12 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                     }
                 }
             }
-            Tool.CALIBRATE -> if (draftStart == null) draftStart = point else {
+            Tool.CALIBRATE -> if (draftStart == null) {
+                // A tap on a calibration picks it (Delete in the top bar removes it); elsewhere starts a new one.
+                val selected = selectableMeasurement(point, shownLines(), hitRadius)
+                if (selected != null) { selectedLineId = selected.id; deleteCandidateId = selected.id }
+                else { selectedLineId = null; deleteCandidateId = null; draftStart = point }
+            } else {
                 pendingEnd = point
                 showDistanceEntry = true
             }
@@ -3382,7 +3391,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                     }
                 }
             } else if (draftStart == null) {
-                val selected = selectableMeasurement(point, lines, hitRadius)
+                val selected = selectableMeasurement(point, shownLines(), hitRadius)
                 if (selected != null) {
                     selectedLineId = selected.id
                     if (selected.value <= 0.0) { deleteCandidateId = null; showLineEdit = true }
@@ -3712,7 +3721,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
             val guide = guides.firstOrNull { it.id == e.guideId } ?: return@let
             selectedGuideEndpoint = e; selectedGuideId = e.guideId; activeGuideEndpoint = e; activeGuideVertexPoint = if (e.isStart) guide.start else guide.end; pushUndo(); return
         }
-        if (tool == Tool.MEASURE && draftStart == null) closestEndpoint(sourcePoint, lines, hitRadius * 1.5)?.let { e -> selectedEndpoint = e; selectedLineId = e.lineId; activePoint = e; pushUndo(); return }
+        if (tool == Tool.MEASURE && draftStart == null) closestEndpoint(sourcePoint, shownLines(), hitRadius * 1.5)?.let { e -> selectedEndpoint = e; selectedLineId = e.lineId; activePoint = e; pushUndo(); return }
         if (tool == Tool.ADJUST && (selectedVertices.any { distance(sourcePoint, it) <= hitRadius * 1.5 } || selectedGhostPoints.any { sel -> ghostPointHere(sel)?.let { distance(sourcePoint, it) <= hitRadius * 1.5 } == true })) {
             groupDragLast = sourcePoint; pushUndo(); return
         }
@@ -3722,7 +3731,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
             val heldPoint = selectedEndpoint?.let { e -> lines.firstOrNull { it.id == e.lineId }?.let { if (e.isStart) it.start else it.end } }
             if ((heldVertex == null || distance(sourcePoint, heldVertex) > hitRadius) && (heldPoint == null || distance(sourcePoint, heldPoint) > hitRadius)) {
                 closestGuideEndpoint(sourcePoint, pointGuides(guides), hitRadius)?.let { e -> clearOwnSelection(); selectedForeign = null; selectedGuideEndpoint = e; selectedGuideId = e.guideId }
-                    ?: closestEndpoint(sourcePoint, lines, hitRadius)?.let { e -> clearOwnSelection(); selectedForeign = null; selectedEndpoint = e; selectedLineId = e.lineId }
+                    ?: closestEndpoint(sourcePoint, shownLines(), hitRadius)?.let { e -> clearOwnSelection(); selectedForeign = null; selectedEndpoint = e; selectedLineId = e.lineId }
             }
         }
         if (tool == Tool.ADJUST && selectedWholeGuideId != null) {
@@ -3733,7 +3742,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                 activeWholeGuideId = selectedWholeGuideId; activeWholeGuideLastPoint = sourcePoint; pushUndo(); return
             }
         }
-        if (tool == Tool.ADJUST && closestEndpoint(sourcePoint, lines, hitRadius) == null && closestGuideEndpoint(sourcePoint, pointGuides(guides), hitRadius) == null && closestLine(sourcePoint, lines)?.let { distanceToLine(sourcePoint, it) <= hitRadius } != true && closestGuide(sourcePoint, guides, hitRadius) == null && selectedExtrusionId == null) {
+        if (tool == Tool.ADJUST && closestEndpoint(sourcePoint, shownLines(), hitRadius) == null && closestGuideEndpoint(sourcePoint, pointGuides(guides), hitRadius) == null && closestLine(sourcePoint, shownLines())?.let { distanceToLine(sourcePoint, it) <= hitRadius } != true && closestGuide(sourcePoint, guides, hitRadius) == null && selectedExtrusionId == null) {
             selectionStart = sourcePoint; selectionEnd = sourcePoint; return
         }
         if (tool == Tool.LINES || tool == Tool.ADJUST) {
@@ -3769,7 +3778,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
             closestGuide(point, guides, hitRadius * 1.7)?.let { guide -> selectedGuideId = guide.id; guideDeleteCandidateId = guide.id }
             return
         }
-        closestLine(point, lines)?.takeIf { distanceToLine(point, it) <= hitRadius * 1.7 }?.let { line ->
+        closestLine(point, shownLines())?.takeIf { distanceToLine(point, it) <= hitRadius * 1.7 }?.let { line ->
             selectedLineId = line.id
             if (tool == Tool.ADJUST) {
                 selectedEndpoint = null
@@ -5887,7 +5896,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
     if (presentation && bitmap != null) {
         Box(Modifier.fillMaxSize()) {
             ImageEditor(
-                modifier = Modifier.fillMaxSize(), bitmap = planeCanvas!!, lines = lines, guides = guides, hiddenGuideIds = hiddenHere(), ghosts = foreign.map { it.argb to it.canvas } + memberGhosts, showSizes = showSizes, minZoom = minZoomForContent(), growArrows = growHandles().map { it.anchor to it.dir }, rimHandles = ovalHandles().map { it.first }, growOn = growMode, dragToDraw = tool == Tool.LINES && (lineDrawing == LineDrawing.RECTANGLE || lineDrawing == LineDrawing.CIRCLE || lineDrawing == LineDrawing.TRIANGLE || draftStart != null), lineDraftDrag = tool == Tool.LINES && draftStart != null && (lineDrawing == LineDrawing.STRAIGHT || lineDrawing == LineDrawing.BROKEN || lineDrawing == LineDrawing.CURVE), draftShape = if (tool == Tool.LINES) lineDrawing else null, triangleApex = triangleApex, mirrorX = editPlane in mirroredViews && editPlane != ModelPlane.TOP, mirrorY = editPlane == ModelPlane.TOP && editPlane in mirroredViews, sections = memberSections(), memberBands = memberBands(), jointMarks = joinUi.marks, models = modelOutlines, selectedModelId = selectedModelId, foreignOverlay = if (tool == Tool.ADJUST) foreignOverlay() else null, joinPick = joinPick, blankCanvas = isBlankCanvas(), materialNames = materials.associate { it.id to it.name }, ghostLines = ghostLines, loftLines = if (showLoftGuides) loftGuideLines(lofts, allGuides(), modelSetup(), editPlane) else emptyList(), ghostNoDots = remember(planeStash) { ModelPlane.entries.flatMap { p -> planeStash[p]?.guides.orEmpty().let { g -> smoothOutlineIds(g).map { p to it } } }.toSet() }, highlightGhost = crossViewSelection, ghostPointMark = selectedGhostPoint?.let(::ghostPointHere),
+                modifier = Modifier.fillMaxSize(), bitmap = planeCanvas!!, lines = shownLines(), guides = guides, hiddenGuideIds = hiddenHere(), ghosts = foreign.map { it.argb to it.canvas } + memberGhosts, showSizes = showSizes, showGrid = showGrid, minZoom = minZoomForContent(), growArrows = growHandles().map { it.anchor to it.dir }, rimHandles = ovalHandles().map { it.first }, growOn = growMode, dragToDraw = tool == Tool.LINES && (lineDrawing == LineDrawing.RECTANGLE || lineDrawing == LineDrawing.CIRCLE || lineDrawing == LineDrawing.TRIANGLE || draftStart != null), lineDraftDrag = tool == Tool.LINES && draftStart != null && (lineDrawing == LineDrawing.STRAIGHT || lineDrawing == LineDrawing.BROKEN || lineDrawing == LineDrawing.CURVE), draftShape = if (tool == Tool.LINES) lineDrawing else null, triangleApex = triangleApex, mirrorX = editPlane in mirroredViews && editPlane != ModelPlane.TOP, mirrorY = editPlane == ModelPlane.TOP && editPlane in mirroredViews, sections = memberSections(), memberBands = memberBands(), jointMarks = joinUi.marks, models = modelOutlines, selectedModelId = selectedModelId, foreignOverlay = if (tool == Tool.ADJUST) foreignOverlay() else null, joinPick = joinPick, blankCanvas = isBlankCanvas(), materialNames = materials.associate { it.id to it.name }, ghostLines = ghostLines, loftLines = if (showLoftGuides) loftGuideLines(lofts, allGuides(), modelSetup(), editPlane) else emptyList(), ghostNoDots = remember(planeStash) { ModelPlane.entries.flatMap { p -> planeStash[p]?.guides.orEmpty().let { g -> smoothOutlineIds(g).map { p to it } } }.toSet() }, highlightGhost = crossViewSelection, ghostPointMark = selectedGhostPoint?.let(::ghostPointHere),
                 pickedOutlines = if (selectMode) pickedItems.flatMap { key -> val whole = itemGuides(key).size > 1 || isClosedShape(key) || extrusionOf(key) != null; itemOutlineHere(key).map { it to whole } } + pickedSegments.map { segmentOutlineHere(it) to false }.filter { it.first.size >= 2 } else emptyList(), itemRect = itemRectStart?.let { a -> itemRectEnd?.let { a to it } },
                 ghostPointMarks = (if (selectMode) pickedPoints else emptyList()).mapNotNull(::ghostPointHere), onViewSize = ::fitCanvasToView, selectedGuideId = selectedGuideId, unit = unit, drawingScale = scale, draftStart = draftStart, pendingEnd = pendingEnd, tool = tool,
                 selectedEndpoint = selectedEndpoint, magnifierPoint = (if (lineDragging || shapeDragging) triangleApex.takeIf { lineDrawing == LineDrawing.TRIANGLE && triangleBaseReady } ?: pendingEnd else null) ?: selectedPoint ?: magnifierPoint, deleteCandidateId = deleteCandidateId, alignmentLineIds = alignmentLineIds, alignmentFlashToken = alignmentFlashToken, edgeSnapPoint = edgeSnapPoint, edgeFlashToken = edgeFlashToken, adjustmentIndicatorPoint = adjustmentIndicatorPoint, adjustmentLineId = adjustmentLineId, adjustmentGuideId = adjustmentGuideId, adjustmentFlashToken = adjustmentFlashToken, lockedFlashGuideId = lockedFlashGuideId, lockedFlashToken = lockedFlashToken, guideColorIndex = guideColorIndex, guideStrokeWidth = guideStrokeWidth, rotation = if (editPlane == ModelPlane.FRONT) levelRotation else 0f, unitVisibility = unitVisibility, zoom = zoom, pan = pan, cropFrame = cropFrame, pictureOptions = pictureOptions, extrusions = extrusions, selectedExtrusionId = selectedExtrusionId, onTripleTap = { point, radius -> activateExtrusion(point, radius) },
@@ -5965,7 +5974,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         else if (bitmap != null && !show3d) BottomControls(tool, lineDrawing, measureDrawing, (activePolylineId != null || activeMeasurePathId != null) && draftStart != null, guideColorIndex, guideStrokeWidth, unknownSize, onUnknownSize = { unknownSize = it; preferences.edit().putBoolean("unknown-size", it).apply() }, selectActive = selectMode, selectLabel = selectionLadderLabel(), selectionMode = selectionMode, onSelect = ::promoteSelection, onSelectionMode = { ActionLog.add("select filter ${it.label}"); selectionMode = it; if (!selectMode) setSelectMode(true) }, onFind = { showFinder = true }, onTool = { if (selectMode) setSelectMode(false)
             // Select first, then Modify: the selected line or shape stays selected, as a whole.
             if (it == Tool.ADJUST && selectedGuideId != null && selectedWholeGuideId == null) selectedWholeGuideId = selectedGuideId
-            panOnEmptyDrag = false; selectedVertices = emptyList(); selectedCurveId = null; tool = it; draftStart = null; pendingEnd = null; triangleBaseReady = false; triangleApex = null; activePolylineId = null; activeMeasurePathId = null; deleteCandidateId = null; guideDeleteCandidateId = null }, onFinishBroken = ::finishBrokenGuide, onLineDrawing = { lineDrawing = it; draftStart = null; pendingEnd = null; triangleBaseReady = false; triangleApex = null }, onMeasureDrawing = { measureDrawing = it }, onGuideStyle = { color, width -> guideColorIndex = color; guideStrokeWidth = width }) }
+            panOnEmptyDrag = false; selectedVertices = emptyList(); selectedCurveId = null; selectedLineId = null; selectedEndpoint = null; tool = it; draftStart = null; pendingEnd = null; triangleBaseReady = false; triangleApex = null; activePolylineId = null; activeMeasurePathId = null; deleteCandidateId = null; guideDeleteCandidateId = null }, onFinishBroken = ::finishBrokenGuide, onLineDrawing = { lineDrawing = it; draftStart = null; pendingEnd = null; triangleBaseReady = false; triangleApex = null }, onMeasureDrawing = { measureDrawing = it }, onGuideStyle = { color, width -> guideColorIndex = color; guideStrokeWidth = width }) }
     ) { padding ->
         if (bitmap == null) LibraryScreen(Modifier.padding(padding), library, { picker.launch("image/*") }, ::newScene, { projectPicker.launch(arrayOf("application/zip", "application/octet-stream")) }, { showSettings = true }, { showMaterials = true }, { project -> renameTarget = project }, { project ->
             projectExportId = project.id; preferences.edit().putString("pending_project_export", project.id).apply()
@@ -6091,6 +6100,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                     if (!show3d) {
                         ActionIcon("Fit", R.drawable.ic_fit) { fitView() }
                         ActionIcon("Sizes", R.drawable.ic_sizes, on = showSizes) { showSizes = !showSizes; preferences.edit().putBoolean("show_sizes", showSizes).apply() }
+                        ActionIcon(if (showGrid) "Hide grid" else "Show grid", R.drawable.ic_grid, on = showGrid) { showGrid = !showGrid; preferences.edit().putBoolean("show_grid", showGrid).apply() }
                         // Cycle the paper/photo underneath the editable lines: full → 50% → hidden.
                         if (!isBlankCanvas()) ActionIcon("Image ${when (pictureOptions.transparency) { 0 -> "full"; 50 -> "50%"; else -> "hidden" }}", R.drawable.ic_idea3d, on = pictureOptions.transparency > 0) {
                             pictureOptions = pictureOptions.copy(transparency = when (pictureOptions.transparency) { 0 -> 50; 50 -> 100; else -> 0 })
@@ -6294,7 +6304,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
             ImageEditor(
                 modifier = Modifier.fillMaxSize(),
-                bitmap = planeCanvas!!, lines = lines, guides = guides, hiddenGuideIds = hiddenHere(), ghosts = foreign.map { it.argb to it.canvas } + memberGhosts, showSizes = showSizes, minZoom = minZoomForContent(), growArrows = growHandles().map { it.anchor to it.dir }, rimHandles = ovalHandles().map { it.first }, growOn = growMode, dragToDraw = tool == Tool.LINES && (lineDrawing == LineDrawing.RECTANGLE || lineDrawing == LineDrawing.CIRCLE || lineDrawing == LineDrawing.TRIANGLE || draftStart != null), lineDraftDrag = tool == Tool.LINES && draftStart != null && (lineDrawing == LineDrawing.STRAIGHT || lineDrawing == LineDrawing.BROKEN || lineDrawing == LineDrawing.CURVE), draftShape = if (tool == Tool.LINES) lineDrawing else null, triangleApex = triangleApex, mirrorX = editPlane in mirroredViews && editPlane != ModelPlane.TOP, mirrorY = editPlane == ModelPlane.TOP && editPlane in mirroredViews, sections = memberSections(), memberBands = memberBands(), jointMarks = joinUi.marks, models = modelOutlines, selectedModelId = selectedModelId, foreignOverlay = if (tool == Tool.ADJUST) foreignOverlay() else null, joinPick = joinPick, blankCanvas = isBlankCanvas(), materialNames = materials.associate { it.id to it.name }, ghostLines = ghostLines, loftLines = if (showLoftGuides) loftGuideLines(lofts, allGuides(), modelSetup(), editPlane) else emptyList(), viewpointLines = viewpointLinesFor(editPlane, planeFrames, modelSetup()), onViewpointDragStart = { point, radius -> viewpointTargetAt(viewpointLinesFor(editPlane, planeFrames, modelSetup()), point, radius)?.let { target -> pushUndo(); draggingViewpointPlane = target; ActionLog.add("viewpoint drag start: ${target.label} plane from ${editPlane.label}"); true } ?: false }, onViewpointDrag = { point -> draggingViewpointPlane?.let { target -> modelSetup().mapping(editPlane)?.let { map -> planeFrames = planeFrames + (target to frameOf(target).copy(normalOffsetMm = map.model(point, 0.0) dot target.toward)) } } }, onViewpointDragEnd = { draggingViewpointPlane?.let { target -> ActionLog.add("viewpoint moved: ${target.label} plane") }; draggingViewpointPlane = null }, ghostNoDots = remember(planeStash) { ModelPlane.entries.flatMap { p -> planeStash[p]?.guides.orEmpty().let { g -> smoothOutlineIds(g).map { p to it } } }.toSet() }, highlightGhost = crossViewSelection, ghostPointMark = selectedGhostPoint?.let(::ghostPointHere),
+                bitmap = planeCanvas!!, lines = shownLines(), guides = guides, hiddenGuideIds = hiddenHere(), ghosts = foreign.map { it.argb to it.canvas } + memberGhosts, showSizes = showSizes, showGrid = showGrid, minZoom = minZoomForContent(), growArrows = growHandles().map { it.anchor to it.dir }, rimHandles = ovalHandles().map { it.first }, growOn = growMode, dragToDraw = tool == Tool.LINES && (lineDrawing == LineDrawing.RECTANGLE || lineDrawing == LineDrawing.CIRCLE || lineDrawing == LineDrawing.TRIANGLE || draftStart != null), lineDraftDrag = tool == Tool.LINES && draftStart != null && (lineDrawing == LineDrawing.STRAIGHT || lineDrawing == LineDrawing.BROKEN || lineDrawing == LineDrawing.CURVE), draftShape = if (tool == Tool.LINES) lineDrawing else null, triangleApex = triangleApex, mirrorX = editPlane in mirroredViews && editPlane != ModelPlane.TOP, mirrorY = editPlane == ModelPlane.TOP && editPlane in mirroredViews, sections = memberSections(), memberBands = memberBands(), jointMarks = joinUi.marks, models = modelOutlines, selectedModelId = selectedModelId, foreignOverlay = if (tool == Tool.ADJUST) foreignOverlay() else null, joinPick = joinPick, blankCanvas = isBlankCanvas(), materialNames = materials.associate { it.id to it.name }, ghostLines = ghostLines, loftLines = if (showLoftGuides) loftGuideLines(lofts, allGuides(), modelSetup(), editPlane) else emptyList(), viewpointLines = viewpointLinesFor(editPlane, planeFrames, modelSetup()), onViewpointDragStart = { point, radius -> viewpointTargetAt(viewpointLinesFor(editPlane, planeFrames, modelSetup()), point, radius)?.let { target -> pushUndo(); draggingViewpointPlane = target; ActionLog.add("viewpoint drag start: ${target.label} plane from ${editPlane.label}"); true } ?: false }, onViewpointDrag = { point -> draggingViewpointPlane?.let { target -> modelSetup().mapping(editPlane)?.let { map -> planeFrames = planeFrames + (target to frameOf(target).copy(normalOffsetMm = map.model(point, 0.0) dot target.toward)) } } }, onViewpointDragEnd = { draggingViewpointPlane?.let { target -> ActionLog.add("viewpoint moved: ${target.label} plane") }; draggingViewpointPlane = null }, ghostNoDots = remember(planeStash) { ModelPlane.entries.flatMap { p -> planeStash[p]?.guides.orEmpty().let { g -> smoothOutlineIds(g).map { p to it } } }.toSet() }, highlightGhost = crossViewSelection, ghostPointMark = selectedGhostPoint?.let(::ghostPointHere),
                 pickedOutlines = if (selectMode) pickedItems.flatMap { key -> val whole = itemGuides(key).size > 1 || isClosedShape(key) || extrusionOf(key) != null; itemOutlineHere(key).map { it to whole } } + pickedSegments.map { segmentOutlineHere(it) to false }.filter { it.first.size >= 2 } else emptyList(), itemRect = itemRectStart?.let { a -> itemRectEnd?.let { a to it } },
                 ghostPointMarks = (if (selectMode) pickedPoints else emptyList()).mapNotNull(::ghostPointHere), onViewSize = ::fitCanvasToView, selectedGuideId = selectedGuideId, unit = unit, drawingScale = scale, draftStart = draftStart, pendingEnd = pendingEnd, tool = tool, zoom = zoom, pan = pan,
                 selectedEndpoint = selectedEndpoint, magnifierPoint = (if (lineDragging || shapeDragging) triangleApex.takeIf { lineDrawing == LineDrawing.TRIANGLE && triangleBaseReady } ?: pendingEnd else null) ?: selectedPoint ?: magnifierPoint, deleteCandidateId = deleteCandidateId, alignmentLineIds = alignmentLineIds, alignmentFlashToken = alignmentFlashToken, edgeSnapPoint = edgeSnapPoint, edgeFlashToken = edgeFlashToken, adjustmentIndicatorPoint = adjustmentIndicatorPoint, adjustmentLineId = adjustmentLineId, adjustmentGuideId = adjustmentGuideId, adjustmentFlashToken = adjustmentFlashToken, lockedFlashGuideId = lockedFlashGuideId, lockedFlashToken = lockedFlashToken, guideColorIndex = guideColorIndex, guideStrokeWidth = guideStrokeWidth, rotation = if (editPlane == ModelPlane.FRONT) levelRotation else 0f, unitVisibility = unitVisibility, cropFrame = cropFrame, pictureOptions = pictureOptions, extrusions = extrusions, selectedExtrusionId = selectedExtrusionId, onTripleTap = { point, radius -> activateExtrusion(point, radius) },
@@ -7016,7 +7026,8 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                 Triple(material, plane, abs(pts.indices.sumOf { i -> val a = pts[i]; val b = pts[(i + 1) % pts.size]; a.x * b.y - b.x * a.y }) / 2)
             }
         }
-        MaterialListDialog(pieces, sheets, allGuides().mapNotNull { it.groupId }.distinct().size, format) { showMaterialList = false }
+        val superCut = superCutParts(allGuides(), materials, setup)
+        MaterialListDialog(pieces, sheets, superCut, projectName.ifBlank { "Idea 3D project" }, allGuides().mapNotNull { it.groupId }.distinct().size, format) { showMaterialList = false }
     }
     saveMaterialShape?.let { shape ->
         /** The selected shape as a cross-section in millimeters, centered, with the closed shapes inside it as holes. */
@@ -7426,7 +7437,94 @@ private fun oppositeLabel(plane: ModelPlane) = when (plane) { ModelPlane.FRONT -
 }
 
 /** Materials used: bars and pipes by cut length, sheets by area, grouped by material. */
-@Composable private fun MaterialListDialog(pieces: List<Triple<Material, ModelPlane, Double>>, sheets: List<Triple<Material, ModelPlane, Double>>, joinCount: Int, format: (Double) -> String, onDismiss: () -> Unit) {
+/**
+ * Closed sheet shapes in the order the master export numbers them (S1, S2 …): the shared source of those names.
+ * Views without a scale are left out, as in the export. Hole paths keep their number but are not parts.
+ */
+private fun sheetShapePaths(guides: List<GuideLine>, byId: Map<String, Material>, setup: ModelSetup): List<SheetShapePath> {
+    var i = 0
+    return ModelPlane.entries.filter { setup.mapping(it) != null }.flatMap { plane ->
+        closedGuideShapes(guides.filter { it.plane == plane }).mapNotNull { path ->
+            val m = path.firstNotNullOfOrNull { it.materialId?.let(byId::get) }?.takeIf { it.isSheet } ?: return@mapNotNull null
+            SheetShapePath("S${++i}", m, plane, path)
+        }
+    }
+}
+private data class SheetShapePath(val name: String, val material: Material, val plane: ModelPlane, val path: List<GuideLine>)
+
+/** Points of a closed path in model millimetres, following each line's depth (a shape tilted in depth keeps its real size). */
+private fun pathPoints3d(path: List<GuideLine>, mapping: PlaneMapping): List<Vec3> = path.flatMap { g ->
+    val pts = guidePoints(g); val last = (pts.size - 1).coerceAtLeast(1)
+    pts.dropLast(1).mapIndexed { i, p -> mapping.model(p, g.startZMm + (g.endZMm - g.startZMm) * i / last) }
+}
+
+/** Every sheet part for Super Cut, by material id: closed shapes (S…) and surfaces (F…), flattened to their true shape. */
+private fun superCutParts(guides: List<GuideLine>, materials: List<Material>, setup: ModelSetup): Map<String, Pair<Material, List<SheetTransfer.FlatPart>>> {
+    val byId = materials.associateBy { it.id }
+    val out = linkedMapOf<String, Pair<Material, MutableList<SheetTransfer.FlatPart>>>()
+    fun add(m: Material, p: SheetTransfer.FlatPart) { out.getOrPut(m.id) { m to mutableListOf() }.second += p }
+    for (s in sheetShapePaths(guides, byId, setup)) {
+        if (s.path.any { it.hole }) continue
+        val mapping = setup.mapping(s.plane) ?: continue
+        val planeGuides = guides.filter { it.plane == s.plane }
+        val ids = s.path.map { it.id }.toSet()
+        val holes = closedGuideShapes(planeGuides).filter { h -> h.all { it.hole } && holeContainer(h.first(), planeGuides)?.id in ids }
+        add(s.material, SheetTransfer.flatten(SheetTransfer.Shape(s.name, s.plane.label, pathPoints3d(s.path, mapping), holes.map { pathPoints3d(it, mapping) },
+            s.path.any { it.curveMid != null }, s.plane.right, s.plane.up, s.plane.toward)))
+    }
+    // Sheet shapes in a view without a scale have no size in mm: listed, so nothing goes missing silently.
+    ModelPlane.entries.filter { setup.mapping(it) == null }.forEach { plane ->
+        closedGuideShapes(guides.filter { it.plane == plane }).forEachIndexed { i, path ->
+            val m = path.firstNotNullOfOrNull { it.materialId?.let(byId::get) }?.takeIf { it.isSheet } ?: return@forEachIndexed
+            if (path.none { it.hole }) add(m, SheetTransfer.FlatPart("${plane.label} shape ${i + 1}", plane.label, "shape", emptyList(), problems = listOf("the ${plane.label} view has no scale yet, so the size is unknown")))
+        }
+    }
+    var surfaces = 0
+    guides.filter { it.surfaceMm != null }.groupBy { Triple(it.plane, it.pathId ?: -it.id, it.surfaceMm) }.forEach { (key, segs) ->
+        val sheet = segs.firstNotNullOfOrNull { g -> g.materialId?.let(byId::get)?.takeIf { it.isSheet } } ?: return@forEach
+        val mapping = setup.mapping(key.first) ?: return@forEach
+        val pieces = segs.map { g -> val steps = if (g.curveMid == null) 1 else 12; (0..steps).map { i -> val t = i.toFloat() / steps; mapping.model(guidePointAt(g, t), g.startZMm + (g.endZMm - g.startZMm) * t) } }
+        SurfaceBuilder.chains(pieces).forEach { chain ->
+            add(sheet, SheetTransfer.unfold(SheetTransfer.Surface("F${++surfaces}", key.first.label, chain, segs.any { it.curveMid != null }, key.third!!, key.first.toward)))
+        }
+    }
+    return out
+}
+
+private fun sendSheetsToSuperCut(context: android.content.Context, project: String, material: Material, parts: List<SheetTransfer.FlatPart>) {
+    try {
+        val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
+        val info = SheetTransfer.MaterialInfo(material.id, material.name, material.sheetMm, material.finish.label, material.stockWidthMm, material.stockHeightMm)
+        val warnings = if (material.stockWidthMm == null) listOf("No stock sheet size is set for ${material.name} in Idea 3D: enter it in Super Cut.") else emptyList()
+        val payload = SheetTransfer.json(project, "Idea 3D $version", info, SheetTransfer.group(parts), warnings)
+        val shared = File(context.cacheDir, "share").apply { mkdirs() }.resolve("supercut-material.json")
+        shared.writeText(payload.toString())
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", shared)
+        val intent = android.content.Intent("com.davoyan.supercut.IMPORT_MATERIAL").setPackage("com.davoyan.supercut")
+            .setDataAndType(uri, "application/json").addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(intent)
+    } catch (e: android.content.ActivityNotFoundException) { Toast.makeText(context, "Super Cut is not installed (or is older than 0.8).", Toast.LENGTH_LONG).show() }
+    catch (e: Exception) { Toast.makeText(context, "Could not send to Super Cut: ${e.localizedMessage}", Toast.LENGTH_LONG).show() }
+}
+
+@Composable private fun MaterialListDialog(pieces: List<Triple<Material, ModelPlane, Double>>, sheets: List<Triple<Material, ModelPlane, Double>>, superCut: Map<String, Pair<Material, List<SheetTransfer.FlatPart>>>, project: String, joinCount: Int, format: (Double) -> String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var confirm by remember { mutableStateOf<Pair<Material, List<SheetTransfer.FlatPart>>?>(null) }
+    confirm?.let { (m, parts) ->
+        val bad = parts.filterNot { it.ok }
+        AlertDialog(onDismissRequest = { confirm = null }, title = { Text("Send ${m.name} to Super Cut") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${parts.size} part${if (parts.size == 1) "" else "s"} with their real outlines, names, thickness and stock size. Identical parts are sent once with a quantity.", fontSize = 14.sp)
+                parts.forEach { p ->
+                    val w = p.outline.maxOfOrNull { it.x } ?: 0.0; val h = p.outline.maxOfOrNull { it.y } ?: 0.0
+                    Text("${p.name}: ${format(w)} × ${format(h)}${if (p.kind == "surface") " (surface, flat pattern)" else ""}" + (if (p.ok) "" else " — not plannable: ${p.problems.joinToString("; ")}"),
+                        fontSize = 13.sp, color = if (p.ok) Color.Unspecified else Color(0xFFB3261E))
+                }
+                if (bad.isNotEmpty()) Text("${bad.size} part${if (bad.size == 1) "" else "s"} will be listed in Super Cut as not plannable, unchanged.", fontSize = 13.sp, color = Color(0xFFB3261E))
+            }
+        }, confirmButton = { TextButton(onClick = { confirm = null; sendSheetsToSuperCut(context, project, m, parts) }) { Text("Send") } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Materials used") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (pieces.isEmpty() && sheets.isEmpty()) Text("Nothing has a material yet. Select a line or shape, then Material.")
@@ -7440,6 +7538,7 @@ private fun oppositeLabel(plane: ModelPlane) = when (plane) { ModelPlane.FRONT -
                 val area = { mm2: Double -> "${java.text.DecimalFormat("0.###").format(mm2 / 1e6)} m²" }
                 group.sortedByDescending { it.third }.forEachIndexed { i, (_, plane, a) -> Text("  ${i + 1}.  ${area(a)}${if (plane != ModelPlane.FRONT) "  (${plane.label})" else ""}", fontSize = 14.sp) }
                 Text("  Total: ${group.size} piece${if (group.size == 1) "" else "s"}, ${area(group.sumOf { it.third })}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                superCut[material.id]?.takeIf { it.second.isNotEmpty() }?.let { entry -> OutlinedButton(onClick = { confirm = entry }) { Text("Send to Super Cut") } }
                 val stockArea = material.stockWidthMm?.let { w -> material.stockHeightMm?.let { h -> w * h } }
                 if (stockArea != null) {
                     val used = group.sumOf { it.third }
@@ -7964,7 +8063,7 @@ private fun trianglePath(triangles: FloatArray, left: Float, top: Float, fit: Fl
     }
 }
 
-@Composable private fun ImageEditor(modifier: Modifier, bitmap: Bitmap, lines: List<MeasureLine>, guides: List<GuideLine>, hiddenGuideIds: Set<Int> = emptySet(), ghosts: List<Pair<Int, FloatArray>> = emptyList(), showSizes: Boolean = true, minZoom: Float = 0.1f, growArrows: List<Pair<Pt, Pt>> = emptyList(), rimHandles: List<Pt> = emptyList(), growOn: Boolean = false, dragToDraw: Boolean = false, lineDraftDrag: Boolean = false, draftShape: LineDrawing? = null, triangleApex: Pt? = null, mirrorX: Boolean = false, mirrorY: Boolean = false, sections: List<Pair<Int, List<List<Pt>>>> = emptyList(), memberBands: Map<Int, Pair<Int, Float>> = emptyMap(), jointMarks: List<Pair<Pt, String>> = emptyList(), models: List<Triple<Int, Int, List<Pt>>> = emptyList(), selectedModelId: Int? = null, materialNames: Map<String, String> = emptyMap(), ghostLines: List<Pair<Pair<ModelPlane, Int>, FloatArray>> = emptyList(), loftLines: List<Pair<Pt, Pt>> = emptyList(), viewpointLines: List<ViewpointLine> = emptyList(), onViewpointDragStart: (Pt, Double) -> Boolean = { _, _ -> false }, onViewpointDrag: (Pt) -> Unit = {}, onViewpointDragEnd: () -> Unit = {}, ghostNoDots: Set<Pair<ModelPlane, Int>> = emptySet(), highlightGhost: Pair<ModelPlane, Int>? = null, ghostPointMark: Pt? = null, pickedOutlines: List<Pair<List<Pt>, Boolean>> = emptyList(), itemRect: Pair<Pt, Pt>? = null, ghostPointMarks: List<Pt> = emptyList(), foreignOverlay: ForeignOverlay? = null, joinPick: JoinPick? = null, blankCanvas: Boolean = false, onViewSize: (Float, Float) -> Unit = { _, _ -> }, selectedGuideId: Int?, unit: String, drawingScale: Double?, draftStart: Pt?, pendingEnd: Pt?, tool: Tool, selectedEndpoint: Endpoint?, magnifierPoint: Pt?, deleteCandidateId: Int?, alignmentLineIds: Set<Int>, alignmentFlashToken: Int, edgeSnapPoint: Pt?, edgeFlashToken: Int, adjustmentIndicatorPoint: Pt?, adjustmentLineId: Int?, adjustmentGuideId: Int?, adjustmentFlashToken: Int, lockedFlashGuideId: Int?, lockedFlashToken: Int, guideColorIndex: Int, guideStrokeWidth: Float, rotation: Float, unitVisibility: String, zoom: Float, pan: Offset, cropFrame: CropFrame?, onTransform: (Float, Offset) -> Unit, onDoubleTap: () -> Unit, doubleTapEnabled: Boolean, onJunction: (JunctionAction) -> Unit, onAddPoint: (Pt, Double) -> Unit, onTap: (Pt, Double) -> Unit, onLongPress: (Pt, Double) -> Unit, onDragStart: (Pt, Double) -> Unit, onDrag: (Pt, Boolean) -> Unit, onDragEnd: () -> Unit, onDragCancel: () -> Unit, onCropStart: (Pt, Double) -> Unit, onCropDrag: (Pt) -> Unit, onCropEnd: () -> Unit, selectedCurveId: Int?, selectedLabelId: Int?, selectedWholeLineId: Int?, selectedGuideEndpoint: GuideEndpoint?, selectedWholeGuideId: Int?, selectedVertices: List<Pt>, selectionStart: Pt?, selectionEnd: Pt?, panOnEmptyDrag: Boolean, showFineControls: Boolean, onNudge: (Float, Float) -> Unit, pictureOptions: PictureOptions, extrusions: List<Extrusion>, selectedExtrusionId: Int?, onTripleTap: (Pt, Double) -> Unit) {
+@Composable private fun ImageEditor(modifier: Modifier, bitmap: Bitmap, lines: List<MeasureLine>, guides: List<GuideLine>, hiddenGuideIds: Set<Int> = emptySet(), ghosts: List<Pair<Int, FloatArray>> = emptyList(), showSizes: Boolean = true, showGrid: Boolean = true, minZoom: Float = 0.1f, growArrows: List<Pair<Pt, Pt>> = emptyList(), rimHandles: List<Pt> = emptyList(), growOn: Boolean = false, dragToDraw: Boolean = false, lineDraftDrag: Boolean = false, draftShape: LineDrawing? = null, triangleApex: Pt? = null, mirrorX: Boolean = false, mirrorY: Boolean = false, sections: List<Pair<Int, List<List<Pt>>>> = emptyList(), memberBands: Map<Int, Pair<Int, Float>> = emptyMap(), jointMarks: List<Pair<Pt, String>> = emptyList(), models: List<Triple<Int, Int, List<Pt>>> = emptyList(), selectedModelId: Int? = null, materialNames: Map<String, String> = emptyMap(), ghostLines: List<Pair<Pair<ModelPlane, Int>, FloatArray>> = emptyList(), loftLines: List<Pair<Pt, Pt>> = emptyList(), viewpointLines: List<ViewpointLine> = emptyList(), onViewpointDragStart: (Pt, Double) -> Boolean = { _, _ -> false }, onViewpointDrag: (Pt) -> Unit = {}, onViewpointDragEnd: () -> Unit = {}, ghostNoDots: Set<Pair<ModelPlane, Int>> = emptySet(), highlightGhost: Pair<ModelPlane, Int>? = null, ghostPointMark: Pt? = null, pickedOutlines: List<Pair<List<Pt>, Boolean>> = emptyList(), itemRect: Pair<Pt, Pt>? = null, ghostPointMarks: List<Pt> = emptyList(), foreignOverlay: ForeignOverlay? = null, joinPick: JoinPick? = null, blankCanvas: Boolean = false, onViewSize: (Float, Float) -> Unit = { _, _ -> }, selectedGuideId: Int?, unit: String, drawingScale: Double?, draftStart: Pt?, pendingEnd: Pt?, tool: Tool, selectedEndpoint: Endpoint?, magnifierPoint: Pt?, deleteCandidateId: Int?, alignmentLineIds: Set<Int>, alignmentFlashToken: Int, edgeSnapPoint: Pt?, edgeFlashToken: Int, adjustmentIndicatorPoint: Pt?, adjustmentLineId: Int?, adjustmentGuideId: Int?, adjustmentFlashToken: Int, lockedFlashGuideId: Int?, lockedFlashToken: Int, guideColorIndex: Int, guideStrokeWidth: Float, rotation: Float, unitVisibility: String, zoom: Float, pan: Offset, cropFrame: CropFrame?, onTransform: (Float, Offset) -> Unit, onDoubleTap: () -> Unit, doubleTapEnabled: Boolean, onJunction: (JunctionAction) -> Unit, onAddPoint: (Pt, Double) -> Unit, onTap: (Pt, Double) -> Unit, onLongPress: (Pt, Double) -> Unit, onDragStart: (Pt, Double) -> Unit, onDrag: (Pt, Boolean) -> Unit, onDragEnd: () -> Unit, onDragCancel: () -> Unit, onCropStart: (Pt, Double) -> Unit, onCropDrag: (Pt) -> Unit, onCropEnd: () -> Unit, selectedCurveId: Int?, selectedLabelId: Int?, selectedWholeLineId: Int?, selectedGuideEndpoint: GuideEndpoint?, selectedWholeGuideId: Int?, selectedVertices: List<Pt>, selectionStart: Pt?, selectionEnd: Pt?, panOnEmptyDrag: Boolean, showFineControls: Boolean, onNudge: (Float, Float) -> Unit, pictureOptions: PictureOptions, extrusions: List<Extrusion>, selectedExtrusionId: Int?, onTripleTap: (Pt, Double) -> Unit) {
     // Lines in front of a moved view plane are cut away: neither drawn nor grabbed here.
     @Suppress("NAME_SHADOWING") val guides = if (hiddenGuideIds.isEmpty()) guides else guides.filter { it.id !in hiddenGuideIds }
     val haptic = LocalHapticFeedback.current
@@ -8289,6 +8388,7 @@ private fun trianglePath(triangles: FloatArray, left: Float, top: Float, fit: Fl
             }
         }
         Canvas(Modifier.fillMaxSize().clipToBounds().then(touch)) {
+            var gridLabel: String? = null
             withTransform({ rotate(rotation, pivot) }) {
                 drawRect(Color.White, topLeft = Offset(left, top), size = Size(imageW, imageH))
                 // A mirrored view shows the picture mirrored too.
@@ -8296,23 +8396,30 @@ private fun trianglePath(triangles: FloatArray, left: Float, top: Float, fit: Fl
                     drawImage(bitmap.asImageBitmap(), dstOffset = androidx.compose.ui.unit.IntOffset(left.toInt(), top.toInt()), dstSize = androidx.compose.ui.unit.IntSize(imageW.toInt(), imageH.toInt()), alpha = 1f - pictureOptions.transparency / 100f)
                 }
                 // A light grid in real units once the size is known, so sizes and zoom can be judged at a glance.
-                // Its step is 1, 2 or 5 × a power of ten, at least about 28 dp apart on screen; every fifth line is darker.
-                if (showSizes && drawingScale != null && drawingScale > 0) {
+                // Fine lines are 1, 2 or 5 × a power of ten, at least about 24 dp apart on screen; bold lines every
+                // power of ten. Zooming in until a cell is about the screen's size splits it into a finer grid, so
+                // there are always lines on screen. Only the visible part is drawn, so any zoom works.
+                if (showGrid && drawingScale != null && drawingScale > 0 && fit > 0) {
                     val screenPerUnit = drawingScale * fit
-                    val minGap = 28.dp.toPx()
-                    val step = (-3..7).flatMap { e -> listOf(1.0, 2.0, 5.0).map { it * Math.pow(10.0, e.toDouble()) } }.firstOrNull { it * screenPerUnit >= minGap } ?: 1e7
+                    val minGap = 24.dp.toPx()
+                    val step = (-4..8).flatMap { e -> listOf(1.0, 2.0, 5.0).map { it * Math.pow(10.0, e.toDouble()) } }.firstOrNull { it * screenPerUnit >= minGap } ?: 1e8
+                    val major = Math.pow(10.0, kotlin.math.ceil(kotlin.math.log10(step) - 1e-9))
+                    val ratio = kotlin.math.round(major / step).toLong().coerceAtLeast(1L)
                     val stepPx = step * drawingScale
-                    val count = (bitmap.width / stepPx).toInt() + (bitmap.height / stepPx).toInt()
-                    if (count in 1..600) {
-                        val light = Color(0x14000000); val dark = Color(0x26000000)
-                        var k = 0; var x = 0.0
-                        while (x <= bitmap.width) { val a = viewAt(Pt(x.toFloat(), 0f)); val b = viewAt(Pt(x.toFloat(), bitmap.height.toFloat())); drawLine(if (k % 5 == 0) dark else light, a, b, 1f); x += stepPx; k++ }
-                        k = 0; var y = 0.0
-                        while (y <= bitmap.height) { val a = viewAt(Pt(0f, y.toFloat())); val b = viewAt(Pt(bitmap.width.toFloat(), y.toFloat())); drawLine(if (k % 5 == 0) dark else light, a, b, 1f); y += stepPx; k++ }
-                        val label = "Grid ${java.text.DecimalFormat("0.###").format(step)} $unit"
-                        drawContext.canvas.nativeCanvas.drawText(label, 12.dp.toPx(), size.height - 10.dp.toPx(), android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.sp.toPx(); color = 0x99000000.toInt() })
+                    // The image area seen on screen (corners mapped back, rotation included), inside the canvas.
+                    val corners = listOf(Offset(0f, 0f), Offset(size.width, 0f), Offset(0f, size.height), Offset(size.width, size.height)).map { sourceAt(it) }
+                    val minX = max(0.0, corners.minOf { it.x }.toDouble()); val maxX = kotlin.math.min(bitmap.width.toDouble(), corners.maxOf { it.x }.toDouble())
+                    val minY = max(0.0, corners.minOf { it.y }.toDouble()); val maxY = kotlin.math.min(bitmap.height.toDouble(), corners.maxOf { it.y }.toDouble())
+                    val count = ((maxX - minX) / stepPx).toInt() + ((maxY - minY) / stepPx).toInt()
+                    if (stepPx > 0 && count in 0..1200) {
+                        val light = Color(0x16000000); val dark = Color(0x33000000)
+                        var k = kotlin.math.floor(minX / stepPx).toLong()
+                        while (k * stepPx <= maxX) { val x = (k * stepPx).toFloat(); if (x >= 0f) drawLine(if (k % ratio == 0L) dark else light, viewAt(Pt(x, minY.toFloat())), viewAt(Pt(x, maxY.toFloat())), if (k % ratio == 0L) 1.5f else 1f); k++ }
+                        k = kotlin.math.floor(minY / stepPx).toLong()
+                        while (k * stepPx <= maxY) { val y = (k * stepPx).toFloat(); if (y >= 0f) drawLine(if (k % ratio == 0L) dark else light, viewAt(Pt(minX.toFloat(), y)), viewAt(Pt(maxX.toFloat(), y)), if (k % ratio == 0L) 1.5f else 1f); k++ }
                     }
-                }
+                    gridLabel = "Grid ${formatGridStep(step, unit)}" + if (ratio > 1) " · bold ${formatGridStep(major, unit)}" else ""
+                } else gridLabel = null
                 // Other-view planes sit behind the drawing: thin electric-blue intersection
                 // lines. Drag either line to move that plane nearer or farther in 3D.
                 val viewpointBlue = Color(0xFF00AEEF)
@@ -8401,6 +8508,13 @@ private fun trianglePath(triangles: FloatArray, left: Float, top: Float, fit: Fl
                 }
                 drawCircle(Color(0xFF17211E), 9f, center)
             }
+            // The grid's size at this zoom, bottom right.
+            gridLabel?.let { text ->
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 13.sp.toPx(); textAlign = android.graphics.Paint.Align.RIGHT; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+                val x = size.width - 10.dp.toPx(); val y = size.height - 10.dp.toPx()
+                drawContext.canvas.nativeCanvas.drawText(text, x, y, android.graphics.Paint(paint).apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = 4.dp.toPx(); color = AndroidColor.WHITE })
+                drawContext.canvas.nativeCanvas.drawText(text, x, y, paint.apply { color = 0xCC1A2421.toInt() })
+            }
             foreignOverlay?.label?.let { text ->
                 drawIntoCanvas { canvas ->
                     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 42f; typeface = android.graphics.Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
@@ -8409,7 +8523,7 @@ private fun trianglePath(triangles: FloatArray, left: Float, top: Float, fit: Fl
                 }
             }
             withTransform({ rotate(rotation, pivot) }) {
-                val gridScale = if (tool == Tool.ADJUST) drawingScale else null
+                val gridScale = if (tool == Tool.ADJUST && showGrid) drawingScale else null
                 if (gridScale != null && gridScale.isFinite() && gridScale > 0 && fit > 0) {
                     val desired = max(70.0 / (gridScale * fit), max(bitmap.width, bitmap.height) / (300.0 * gridScale))
                     val power = Math.pow(10.0, kotlin.math.floor(kotlin.math.log10(desired)))
@@ -8422,7 +8536,7 @@ private fun trianglePath(triangles: FloatArray, left: Float, top: Float, fit: Fl
                         while (y <= top + imageH) { drawLine(Color.White.copy(alpha = 0.5f), Offset(left, y), Offset(left + imageW, y), 1.dp.toPx()); y += spacing }
                     }
                 }
-                pictureOptions.figure?.let { figure -> silhouetteHeight(lines, unit, figure)?.let { height ->
+                pictureOptions.figure?.let { figure -> (drawingScale?.let { it * figure.sizeMm / unitFactorMm(unit) }?.takeIf { it.isFinite() && it > 0.0 }?.toFloat())?.let { height ->
                     drawComparisonFigure(drawContext.canvas.nativeCanvas, figure, left + imageW * 0.06f, top + imageH * 0.95f, height * fit)
                 } }
                 val shapes = drawableGuideShapes(guides)
@@ -9884,15 +9998,12 @@ private fun workshopOf(guides: List<GuideLine>, materials: List<Material>, setup
     val recorded = joints.map { j -> val t = types.firstOrNull { it.id == j.typeId }; RecordedJoin(j.id, j.a, j.b, j.at, j.typeId, t?.name ?: j.typeId, t?.detail.orEmpty(), j.count) }
     val cut = CutList.compute(bars, recorded)
     val names = bars.associate { it.key to it.name }
-    val sheets = ModelPlane.entries.flatMap { plane ->
-        val mapping = setup.mapping(plane) ?: return@flatMap emptyList()
-        closedGuideShapes(guides.filter { it.plane == plane }).mapNotNull { path ->
-            val m = path.firstNotNullOfOrNull { it.materialId?.let(byId::get) }?.takeIf { it.isSheet } ?: return@mapNotNull null
-            val p = shapePoints(path).map { mapping.model(it, 0.0) }
-            val n = p.indices.fold(Vec3.ZERO) { acc, i -> acc + (p[i] cross p[(i + 1) % p.size]) }
-            m to (plane to n.length / 2)
-        }
-    }.mapIndexed { i, (m, pa) -> SheetPiece("S${i + 1}", m, pa.first, pa.second) }
+    val sheets = sheetShapePaths(guides, byId, setup).mapNotNull { s ->
+        val mapping = setup.mapping(s.plane) ?: return@mapNotNull null
+        val p = shapePoints(s.path).map { mapping.model(it, 0.0) }
+        val n = p.indices.fold(Vec3.ZERO) { acc, i -> acc + (p[i] cross p[(i + 1) % p.size]) }
+        SheetPiece(s.name, s.material, s.plane, n.length / 2)
+    }
     val w = Workshop(cut, JoinScene(emptyList(), emptyList()), names, sheets)
     val scene = JoinScene(
         cut.pieces.map { p -> JoinViewBar("${p.bar.key.first.name}:${p.bar.key.second}", p.bar.name, p.bar.points, CutList.halfMax(p.bar.profile), p.bar.argb, w.pieceInfo(p)) },
@@ -10831,13 +10942,24 @@ private fun labelAnchor(line: MeasureLine): Pt {
 }
 private fun closestLabel(point: Pt, lines: List<MeasureLine>, radius: Double): MeasureLine? = lines.minByOrNull { distance(point, labelAnchor(it)) }
     ?.takeIf { distance(point, labelAnchor(it)) <= radius * 5.5 }
-private fun selectableMeasurement(point: Pt, lines: List<MeasureLine>, radius: Double): MeasureLine? = lines.filterNot { it.isReference }
+private fun selectableMeasurement(point: Pt, lines: List<MeasureLine>, radius: Double): MeasureLine? = lines
     .minByOrNull { line -> minOf(distanceToLine(point, line), distance(point, Pt((line.start.x + line.end.x) / 2f, (line.start.y + line.end.y) / 2f))) }
     ?.takeIf { line ->
         val midpoint = Pt((line.start.x + line.end.x) / 2f, (line.start.y + line.end.y) / 2f)
         distanceToLine(point, line) <= radius * 2.2 || distance(point, midpoint) <= radius * 3.2
     }
 private fun format(value: Double) = DecimalFormat("0.##").format(value)
+/** A grid step in the drawing's unit, shown in a bigger metric unit once it gets long (1000 mm → 1 m). */
+private fun formatGridStep(step: Double, unit: String): String {
+    val f = DecimalFormat("0.####")
+    val mm = step * unitFactorMm(unit)
+    return when {
+        unit !in setOf("mm", "cm", "m") -> "${f.format(step)} $unit"
+        mm >= 1000 -> "${f.format(mm / 1000)} m"
+        mm >= 10 && unit != "mm" -> "${f.format(mm / 10)} cm"
+        else -> "${f.format(mm)} mm"
+    }
+}
 private fun formatMeasure(value: Double, unit: String): String {
     val places = MeasurementPrecision.places[unit] ?: 2
     return DecimalFormat(if (places == 0) "0" else "0." + "#".repeat(places)).format(value)

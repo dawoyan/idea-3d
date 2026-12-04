@@ -19,8 +19,8 @@ android {
         applicationId = "com.davoyans.idea3d"
         minSdk = 26
         targetSdk = 36
-        versionCode = 146
-        versionName = "0.10.105"
+        versionCode = 149
+        versionName = "0.10.108"
     }
     signingConfigs {
         create("release") {
@@ -57,4 +57,5 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.3.0")
     debugImplementation("androidx.compose.ui:ui-tooling:1.7.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 }
