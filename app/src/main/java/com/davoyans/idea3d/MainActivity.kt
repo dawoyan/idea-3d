@@ -3162,6 +3162,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         return "${if (g.curveMid != null) "Curve" else "Line"}: ${lengthText(mm)}"
     }
     fun handleTap(point: Pt, hitRadius: Double) {
+        if (ResizeUi.armed && selectMode) { if (ResizeUi.ask == null) ResizeUi.sideTap(point, hitRadius); return }
         pipeProfile?.let { profile ->
             // Any line, broken line, curve or shape in this view (drawn here or in another view) is the path.
             val path = itemAt(point, hitRadius)?.takeIf { key -> !(key.first == profile.first && itemGuides(key).any { g -> itemGuides(profile).any { it.id == g.id } }) }
@@ -3674,6 +3675,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
     var growStart: ((Pt, Double) -> Boolean)? = null
     var growMove: ((Pt) -> Unit)? = null
     fun handleDragStart(sourcePoint: Pt, hitRadius: Double) {
+        if (ResizeUi.armed && selectMode && ResizeUi.ask == null) { ResizeUi.arrow = sourcePoint to sourcePoint; return }
         if (!selectMode && tool == Tool.LINES && draftStart != null && (lineDrawing == LineDrawing.STRAIGHT || lineDrawing == LineDrawing.BROKEN || lineDrawing == LineDrawing.CURVE)) {
             lineDragging = true; lineDragRadius = hitRadius; pendingEnd = sourcePoint
             return
@@ -4204,6 +4206,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         if (refs.size > 1) pendingAlignment = horizontal else alignSelectedVertices(horizontal, refs.firstOrNull())
     }
     fun handleDrag(point: Pt, snappedToFeature: Boolean) {
+        if (ResizeUi.armed && ResizeUi.ask == null) ResizeUi.arrow?.let { ResizeUi.arrow = it.first to point; return }
         freeTurn.lastPx?.let { last ->
             val c = freeTurn.pivot?.let { pv -> modelSetup().mapping(editPlane)?.pixel(pv) } ?: return
             val a = Math.toDegrees(atan2((point.y - c.y).toDouble(), (point.x - c.x).toDouble()) - atan2((last.y - c.y).toDouble(), (last.x - c.x).toDouble()))
@@ -4355,6 +4358,18 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         }
     }
     fun handleDragEnd() {
+        if (ResizeUi.armed && ResizeUi.ask == null) ResizeUi.arrow?.let { (a, b) ->
+            val dx = (b.x - a.x).toDouble(); val dy = (b.y - a.y).toDouble(); val len = hypot(dx, dy)
+            if (len < 3.0) { ResizeUi.arrow = null; return }
+            // The arrow snaps to the nearest of eight directions, like CAD ortho.
+            val angle = Math.round(atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4)
+            val dir = Pt(cos(angle).toFloat(), sin(angle).toFloat())
+            ResizeUi.arrow = a to Pt(a.x + dir.x * len.toFloat(), a.y + dir.y * len.toFloat())
+            val names = listOf("→ right", "↘ down-right", "↓ down", "↙ down-left", "← left", "↖ up-left", "↑ up", "↗ up-right")
+            val index = ((Math.round(angle / (Math.PI / 4)).toInt() % 8) + 8) % 8
+            ResizeUi.askFor(dir, false, "Grow ${names[index]} (the other side stays)")
+            return
+        }
         if (freeTurn.lastPx != null) { freeTurn.lastPx = null; ActionLog.add("free turn: ${"%.1f".format(freeTurn.turned)}° round one end"); return }
         if (lineDragging) {
             // The line ends where the finger lifts, as if tapped there.
@@ -4400,7 +4415,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         }
         selectionStart = null; selectionEnd = null; groupDragLast = null; activeCurveId = null; curveDragLast = null; draggingExtrusion = false; vanishingDragLast = null; activePoint = null; activeGuideEndpoint = null; activeGuideVertexPoint = null; activeWholeLineId = null; activeWholeLineLastPoint = null; activeWholeGuideId = null; activeWholeGuideLastPoint = null; magnifierPoint = null
     }
-    fun handleDragCancel() { foreignDrag = null; selectionStart = null; selectionEnd = null; handleDragEnd() }
+    fun handleDragCancel() { if (ResizeUi.ask == null) ResizeUi.arrow = null; foreignDrag = null; selectionStart = null; selectionEnd = null; handleDragEnd() }
     fun nudgeSelected(dx: Float, dy: Float) {
         if (freeTurn.on) {
             val here = modelSetup().mapping(editPlane) ?: return
@@ -4859,6 +4874,116 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         }
         pointMoves.forEach { (sel, d) -> moveGhostPoint(sel, d) }
     }
+    /**
+     * Resize, as a CAD stretch: the picked object that is largest here is the one that grows; everything else picked
+     * with it (other parts, holes in it) keeps its size and only moves with the side it sits on.
+     */
+    fun resizeMain(): Pair<ModelPlane, Int>? = distinctPicked().maxByOrNull { k ->
+        val pts = itemGuides(k).filterNot { it.hole }.flatMap { g -> segmentOutlineHere(k.first to g.id) }
+        if (pts.isEmpty()) -1.0 else ((pts.maxOf { it.x } - pts.minOf { it.x }) + 1.0) * ((pts.maxOf { it.y } - pts.minOf { it.y }) + 1.0)
+    }
+    /** Model direction of a canvas direction in this view. */
+    fun resizeAxis(dirPx: Pt): Vec3? = modelSetup().mapping(editPlane)?.let { here -> (here.model(dirPx, 0.0) - here.model(Pt(0f, 0f), 0.0)).normalized() }
+    /** The object's extent along [u], from its outline (curves sampled). */
+    fun resizeExtent(main: Pair<ModelPlane, Int>, u: Vec3): Pair<Double, Double>? {
+        val own = modelSetup().mapping(main.first) ?: return null
+        val outline = itemGuides(main).filterNot { it.hole }; if (outline.isEmpty()) return null
+        val face = faceOffset(main.first, outline.first().id)
+        val s = outline.flatMap { g -> val pts = guidePoints(g); val n = (pts.size - 1).coerceAtLeast(1); pts.mapIndexed { i, p -> own.model(p, g.startZMm + (g.endZMm - g.startZMm) * i / n + face) dot u } }
+        return s.min() to s.max()
+    }
+    fun resizePicked(dirPx: Pt, symmetric: Boolean, deltaMm: Double) {
+        val main = resizeMain() ?: return
+        if (distinctPicked().any(::itemLocked)) { flashLockedItems(distinctPicked().filter(::itemLocked), emptyList()); logToast(context, "Unlock it before resizing", Toast.LENGTH_SHORT).show(); return }
+        val setup = modelSetup(); val own = setup.mapping(main.first) ?: return
+        val u = resizeAxis(dirPx) ?: return
+        val (s0, s1) = resizeExtent(main, u) ?: return
+        val size = s1 - s0
+        if (size < 0.01) { logToast(context, "It has no size this way here (that is its depth). Use Depth, or resize it in another view", Toast.LENGTH_LONG).show(); return }
+        if (size + deltaMm < 0.1) { logToast(context, "That would make it ${lengthText(size + deltaMm)}: too small", Toast.LENGTH_LONG).show(); return }
+        val geometry = planeGeometry(main.first)
+        val all = itemGuides(main); val outline = all.filterNot { it.hole }; val outlineIds = outline.map { it.id }.toSet()
+        val face = faceOffset(main.first, outline.first().id)
+        val mid = (s0 + s1) / 2; val eps = max(size * 1e-4, 1e-4)
+        // A round outline (only curves) is scaled along the axis, like the oval handles; a straight-sided one is stretched.
+        val curved = outline.all { it.curveMid != null }
+        val k = (size + deltaMm) / size
+        val zero = Vec3(0.0, 0.0, 0.0)
+        fun shiftOf(v: Vec3): Vec3 {
+            val s = v dot u
+            return when {
+                curved -> u * ((s - if (symmetric) mid else s0) * (k - 1))
+                symmetric -> if (s > mid + eps) u * (deltaMm / 2) else if (s < mid - eps) u * (-deltaMm / 2) else zero
+                else -> if (s > mid + eps) u * deltaMm else zero
+            }
+        }
+        fun model(p: Pt, z: Double) = own.model(p, z + face)
+        // Holes keep their size: each moves whole, by what its middle gets.
+        val holeShift = HashMap<Int, Vec3>()
+        all.filter { it.hole }.groupBy { it.pathId ?: it.id }.values.forEach { hole ->
+            val pts = hole.flatMap { listOf(model(it.start, it.startZMm), model(it.end, it.endZMm)) }
+            val c = Vec3(pts.map { it.x }.average(), pts.map { it.y }.average(), pts.map { it.z }.average())
+            val sh = shiftOf(c); hole.forEach { holeShift[it.id] = sh }
+        }
+        val toward = main.first.toward
+        fun place(v: Vec3) = own.pixel(v) to ((v dot toward) - face)
+        pushUndo()
+        val nextGuides = geometry.guides.map { g ->
+            when {
+                g.id in outlineIds -> {
+                    val a = model(g.start, g.startZMm).let { it + shiftOf(it) }; val b = model(g.end, g.endZMm).let { it + shiftOf(it) }
+                    val m = g.curveMid?.let { model(it, (g.startZMm + g.endZMm) / 2).let { v -> v + shiftOf(v) } }
+                    g.copy(start = place(a).first, end = place(b).first, curveMid = m?.let { own.pixel(it) }, startZMm = place(a).second, endZMm = place(b).second, lengthMm = null, shapeWidthMm = null, shapeHeightMm = null)
+                }
+                holeShift[g.id] != null -> {
+                    val sh = holeShift.getValue(g.id)
+                    val a = model(g.start, g.startZMm) + sh; val b = model(g.end, g.endZMm) + sh
+                    g.copy(start = place(a).first, end = place(b).first, curveMid = g.curveMid?.let { own.pixel(model(it, (g.startZMm + g.endZMm) / 2) + sh) }, startZMm = place(a).second, endZMm = place(b).second)
+                }
+                else -> g
+            }
+        }
+        val nextExtrusions = geometry.extrusions.map { e -> if (e.guideIds.none { it in outlineIds }) e else e.copy(
+            origin = own.model(e.origin, e.positionZMm).let { own.pixel(it + shiftOf(it)) }, handle = own.model(e.handle, e.positionZMm).let { own.pixel(it + shiftOf(it)) }) }
+        setPlaneShapes(main.first, nextGuides, nextExtrusions)
+        // Other picked parts keep their size and move with the side they sit on.
+        val subs = distinctPicked().filterNot { sameItem(it, main) }
+        subs.forEach { key ->
+            val map = setup.mapping(key.first) ?: return@forEach
+            val gs = itemGuides(key); if (gs.isEmpty()) return@forEach
+            val f = faceOffset(key.first, gs.first().id)
+            val pts = gs.flatMap { g -> listOf(map.model(g.start, g.startZMm + f), map.model(g.end, g.endZMm + f)) }
+            val c = Vec3(pts.map { it.x }.average(), pts.map { it.y }.average(), pts.map { it.z }.average())
+            val sh = shiftOf(c); if (sh.length > 1e-9) moveItem(key, sh)
+        }
+        ActionLog.add("resize ${if (symmetric) "both ways" else "one way"}: ${lengthText(size)} -> ${lengthText(size + deltaMm)}, parts kept=${subs.size}, holes=${holeShift.values.distinct().size}")
+        logToast(context, "Resized ${lengthText(size)} → ${lengthText(size + deltaMm)}", Toast.LENGTH_SHORT).show()
+    }
+    /** Opens the Resize dialog for a canvas direction. */
+    fun askResize(dirPx: Pt, symmetric: Boolean, label: String) {
+        val main = resizeMain() ?: run { logToast(context, "Pick an object first", Toast.LENGTH_SHORT).show(); return }
+        val u = resizeAxis(dirPx) ?: return
+        val (s0, s1) = resizeExtent(main, u) ?: return
+        if (s1 - s0 < 0.01) { logToast(context, "It has no size this way here (that is its depth). Use Depth, or resize it in another view", Toast.LENGTH_LONG).show(); ResizeUi.arrow = null; return }
+        ResizeUi.ask = ResizeAsk(dirPx, symmetric, label, s1 - s0)
+    }
+    /** Resize armed: a tap on a side of the object grows it along that side, both ways. */
+    fun resizeSideTap(point: Pt, hitRadius: Double) {
+        val main = resizeMain() ?: return
+        fun segDist(p: Pt, a: Pt, b: Pt): Double {
+            val dx = (b.x - a.x).toDouble(); val dy = (b.y - a.y).toDouble(); val l2 = dx * dx + dy * dy
+            val t = if (l2 < 1e-9) 0.0 else (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).coerceIn(0.0, 1.0)
+            return hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t))
+        }
+        val side = itemGuides(main).filterNot { it.hole }.map { g -> segmentOutlineHere(main.first to g.id) }.filter { it.size >= 2 }
+            .map { pts -> pts to pts.zipWithNext().minOf { (a, b) -> segDist(point, a, b) } }.minByOrNull { it.second }?.takeIf { it.second <= hitRadius * 1.7 }?.first
+        if (side == null) { logToast(context, "Tap a side of the object to grow along it, or drag an arrow to grow it one way", Toast.LENGTH_LONG).show(); return }
+        val d = Pt(side.last().x - side.first().x, side.last().y - side.first().y)
+        if (hypot(d.x.toDouble(), d.y.toDouble()) < 1e-3) return
+        ResizeUi.arrow = side.first() to side.last()
+        askResize(d, true, "Along the tapped side, both ways")
+    }
+    ResizeUi.sideTap = ::resizeSideTap; ResizeUi.askFor = ::askResize; ResizeUi.apply = ::resizePicked
     /** What the turn buttons turn: the selected model, or else the selected items (with their groups) and points. */
     fun turnSelection(deg: Double) {
         selectedModelId?.let { id ->
@@ -5580,7 +5705,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
     fun setSelectMode(on: Boolean) {
         // Points marked before Select starts stay picked, so what shows as selected is what Align and Move use.
         val carried = if (on && !selectMode) markedPoints() else emptyList()
-        freeTurn.clear(); selectMode = on; selectByTap = false; pickedItems = emptyList(); pickedPoints = carried; pickedSegments = emptyList(); itemRectStart = null; itemRectEnd = null; selectedGhostPoints = emptyList()
+        freeTurn.clear(); ResizeUi.armed = false; ResizeUi.arrow = null; selectMode = on; selectByTap = false; pickedItems = emptyList(); pickedPoints = carried; pickedSegments = emptyList(); itemRectStart = null; itemRectEnd = null; selectedGhostPoints = emptyList()
         if (on) { tool = Tool.ADJUST; clearOwnSelection(); selectedForeign = null; selectedGhostPoint = null; panOnEmptyDrag = false }
     }
     setSelectModeLate = ::setSelectMode
@@ -6137,6 +6262,10 @@ private fun backgroundDoneNotification(context: Context, text: String) {
                         } }
                         CompositionLocalProvider(LocalActionKind provides pickKind) {
                         val allLocked = n > 0 && pickedItems.all(::itemLocked)
+                        ActionIcon(if (ResizeUi.armed) "Resizing" else "Resize", R.drawable.ic_resize, enabled = n >= 1 && pickedPoints.isEmpty() && pickedSegments.isEmpty(), on = ResizeUi.armed) {
+                            ResizeUi.armed = !ResizeUi.armed; ResizeUi.arrow = null
+                            if (ResizeUi.armed) { panOnEmptyDrag = false; logToast(context, "Drag an arrow the way it should grow, or tap a side to grow it both ways along that side", Toast.LENGTH_LONG).show() }
+                        }
                         // Align by an edge or the middle: top / middle / bottom, left / center / right.
                         @Composable fun AlignMenu() {
                             Box(actionRank("Align", total >= 2)) {
@@ -6351,6 +6480,7 @@ private fun backgroundDoneNotification(context: Context, text: String) {
         library = ProjectStore.list(context)
         renameTarget = null
     }) }
+    ResizeHost(unit)
     firstSizeLine?.let { (a, b) ->
         FirstSizeDialog(unit, onDismiss = { firstSizeLine = null }) { entered ->
             pushUndo()
@@ -7582,6 +7712,54 @@ private fun sendSheetsToSuperCut(context: android.content.Context, project: Stri
 }
 
 /** Asks for the real length of the first line drawn; it becomes the drawing's scale. */
+/** Resize state, kept outside the big app function (its method is at the JVM size limit). */
+private object ResizeUi {
+    var armed by mutableStateOf(false)
+    var arrow by mutableStateOf<Pair<Pt, Pt>?>(null)
+    var ask by mutableStateOf<ResizeAsk?>(null)
+    var sideTap: (Pt, Double) -> Unit = { _, _ -> }
+    var askFor: (Pt, Boolean, String) -> Unit = { _, _, _ -> }
+    var apply: (Pt, Boolean, Double) -> Unit = { _, _, _ -> }
+}
+@Composable private fun ResizeHost(unit: String) {
+    val ask = ResizeUi.ask ?: return
+    ResizeDialog(ask, unit, onDismiss = { ResizeUi.ask = null; ResizeUi.arrow = null }) { deltaMm ->
+        ResizeUi.ask = null; ResizeUi.arrow = null
+        ResizeUi.apply(ask.dirPx, ask.symmetric, deltaMm)
+    }
+}
+private data class ResizeAsk(val dirPx: Pt, val symmetric: Boolean, val label: String, val sizeMm: Double)
+
+/** Resize by an amount or to a size, in any length unit; gives back the change in millimeters. */
+@Composable private fun ResizeDialog(ask: ResizeAsk, unit: String, onDismiss: () -> Unit, onApply: (Double) -> Unit) {
+    var to by remember { mutableStateOf(false) }
+    var inUnit by remember { mutableStateOf(unit) }
+    var value by remember { mutableStateOf("") }
+    val factor = unitFactorMm(inUnit)
+    val entered = value.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
+    val delta = entered?.let { if (to) it * factor - ask.sizeMm else it * factor }
+    val valid = delta != null && abs(delta) > 1e-9 && ask.sizeMm + delta > 0.1 && (!to || entered > 0)
+    val now = DecimalFormat("0.###").format(ask.sizeMm / factor)
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Resize") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(ask.label, fontWeight = FontWeight.Bold)
+            Text("Now $now $inUnit this way. Parts and holes on it keep their size and move with their side.", fontSize = 13.sp, color = Color(0xFF4D5A57))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !to, onClick = { to = false }, label = { Text("Resize by…") })
+                FilterChip(selected = to, onClick = { to = true; if (value.isBlank()) value = now }, label = { Text("Resize to…") })
+            }
+            OutlinedTextField(value, { if (it.isEmpty() || it == "-" || decimalInputPattern.matches(it.removePrefix("-").replace(',', '.'))) value = it },
+                label = { Text(if (to) "New size ($inUnit)" else "Change ($inUnit, minus to shrink)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("mm", "cm", "m", "in", "ft").forEach { u -> FilterChip(selected = inUnit == u, onClick = {
+                    // A size typed in one unit stays the same length in the next.
+                    entered?.let { v -> value = DecimalFormat("0.####").format(v * factor / unitFactorMm(u)) }; inUnit = u }, label = { Text(u) }) }
+            }
+            if (delta != null && valid) Text("Becomes ${DecimalFormat("0.###").format((ask.sizeMm + delta) / factor)} $inUnit", fontSize = 13.sp, color = Color(0xFF1B5E20))
+        }
+    }, confirmButton = { TextButton(enabled = valid, onClick = { onApply(delta!!) }) { Text("Resize") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
 @Composable private fun FirstSizeDialog(unit: String, onDismiss: () -> Unit, onSize: (Double) -> Unit) {
     var value by remember { mutableStateOf("") }
     val entered = value.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }
@@ -8752,6 +8930,18 @@ private fun trianglePath(triangles: FloatArray, left: Float, top: Float, fit: Fl
                 }
             // Picked items, drawn over the drawing (bars and pipes included) so they always show:
             // a wide orange band for a whole object (shape, broken line, 3D object), a thin one for a single line.
+            // The Resize arrow (or the tapped side, pointing along it).
+            ResizeUi.arrow?.let { (a, b) ->
+                val from = viewAt(a); val to = viewAt(b); val d = to - from; val len = d.getDistance()
+                if (len > 2f) {
+                    val orange = Color(0xFFF57C00); val w = 3.dp.toPx(); val head = 14.dp.toPx()
+                    drawLine(orange, from, to, w)
+                    fun headAt(tip: Offset, dir: Offset) { val ux = dir.x / len; val uy = dir.y / len
+                        drawLine(orange, tip, Offset(tip.x - head * (ux * 0.87f - uy * 0.5f), tip.y - head * (uy * 0.87f + ux * 0.5f)), w)
+                        drawLine(orange, tip, Offset(tip.x - head * (ux * 0.87f + uy * 0.5f), tip.y - head * (uy * 0.87f - ux * 0.5f)), w) }
+                    headAt(to, d)
+                }
+            }
             pickedOutlines.forEach { (pts, whole) -> pts.zipWithNext().forEach { (a, b) ->
                 val from = viewAt(Pt(a.x, a.y)); val to = viewAt(Pt(b.x, b.y))
                 // A picked bar is shown by its own border in orange, not a line down its middle.

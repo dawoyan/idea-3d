@@ -19,8 +19,8 @@ android {
         applicationId = "com.davoyans.idea3d"
         minSdk = 26
         targetSdk = 36
-        versionCode = 149
-        versionName = "0.10.108"
+        versionCode = 150
+        versionName = "0.10.109"
     }
     signingConfigs {
         create("release") {
